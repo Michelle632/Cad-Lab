@@ -127,6 +127,23 @@ describe('JS Macro Sandbox v2', () => {
 })
 
 describe('Zero-eval AutoLISP-lite v2', () => {
+  it('stops evaluation when the wall clock exceeds maxMs', (t) => {
+    const doc = createDocument('Timeout', false)
+    const clock = t.mock.method(Date, 'now', () => 51)
+    clock.mock.mockImplementationOnce(() => 0)
+    const res = runLispLite(doc, '(+ 1 2) '.repeat(100), { maxMs: 50 })
+    assert.equal(res.ok, false)
+    assert.match(res.error, /execution time limit exceeded \(50ms\)/)
+  })
+
+  it('logs invalid solid kinds and incomplete commands without creating entities', () => {
+    const doc = createDocument('InvalidCommands', false)
+    const res = runLispLite(doc, '(command "SOLID3D" "unknown" 0 0 1) (command "LINE" 0 1)')
+    assert.equal(res.addedCount, 0)
+    assert.ok(res.logs.includes('Unsupported SOLID3D kind: unknown'))
+    assert.ok(res.logs.includes('Unsupported LISP command: LINE'))
+  })
+
   it('supports defun, if, cond, when, while, foreach, lists, trig, and command helpers', () => {
     const doc = createDocument('LispV2', false)
     const code = `
@@ -171,6 +188,41 @@ describe('Zero-eval AutoLISP-lite v2', () => {
 })
 
 describe('CadPluginApi & Agent Tool Bus', () => {
+  it('preserves parameter choices and isolates synchronous tool errors', (t) => {
+    clearCadPlugins()
+    t.after(() => clearCadPlugins())
+    registerCadPlugin({
+      id: 'test.plugin',
+      name: 'Test',
+      version: '0.1.0',
+      description: 'Test plugin',
+      permissions: ['read:doc'],
+      tools: [
+        {
+          name: 'test.measure',
+          description: 'Measure',
+          permissions: ['read:doc'],
+          parameters: {
+            unit: { type: 'string', description: 'Unit', enum: ['mm', 'cm'], default: 'mm' },
+          },
+          dryRunSupported: true,
+          execute: () => { throw new Error('Measurement failed') },
+        },
+      ],
+    })
+
+    const [schema] = exportAgentToolSchemas()
+    assert.deepEqual(schema.inputSchema.properties.unit.enum, ['mm', 'cm'])
+    assert.equal(schema.inputSchema.properties.unit.default, 'mm')
+
+    const doc = createDocument('PluginError', false)
+    const result = invokeCadTool(doc, 'test.measure', {}, { dryRun: true })
+    assert.equal(result.ok, false)
+    assert.equal(result.error, 'Measurement failed')
+    assert.equal(result.dryRun, true)
+    assert.deepEqual([result.addedCount, result.modifiedCount, result.deletedCount], [0, 0, 0])
+  })
+
   it('registers plugins, exports MCP/LLM schemas, enforces permissions, and supports dry-run', () => {
     clearCadPlugins()
     registerBuiltinCorePlugin()
