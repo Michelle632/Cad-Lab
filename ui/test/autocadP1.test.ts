@@ -8,7 +8,7 @@ const jiti = require('jiti')(import.meta.url)
 
 const { createDocument } = jiti('../src/autocad/geometry.ts')
 const { getBlockDef } = jiti('../src/autocad/blocks.ts')
-const { parsePatText, scalePatLines, generateClippedHatchLines, BUILTIN_PAT_LIBRARY, IMPERIAL_SCALE_FACTOR } = jiti('../src/autocad/patParser.ts')
+const { parsePatText, scalePatLines, generateClippedHatchLines, BUILTIN_PAT_LIBRARY, DEFAULT_MAX_HATCH_PIECES, IMPERIAL_SCALE_FACTOR } = jiti('../src/autocad/patParser.ts')
 const { computeLoopMoments, computeCompositeMoments, findClosedLoopAtPoint, dedupeLoops, createHatchAtPoint } = jiti('../src/autocad/hatchEngine.ts')
 const { arcToBulge, bulgeToArc, bulge3Points, bulgeRadius, exportDocToDxf, exportDocToSvg, importDxfFull } = jiti('../src/autocad/dxfIO.ts')
 const { runBlockify } = jiti('../src/autocad/blockify.ts')
@@ -24,6 +24,37 @@ const base = {
 
 const mkLine = (id, x, y, x2, y2, layerId = '0') => ({ ...base, id, type: 'line', layerId, x, y, x2, y2 })
 const mkRect = (id, x, y, w, h, layerId = '0', extra = {}) => ({ ...base, id, type: 'rect', layerId, x, y, w, h, ...extra })
+
+test('patParser ignores nameless headers and incomplete rows before a valid pattern line', () => {
+  const patterns = parsePatText(`
+    *,Missing name
+    90, 0,0, 0,1
+    *DASH,Dashed
+    45, 0,0, 1
+    90, 0,0, bad,1
+    0, 25.4,0, 0,50.8, 25.4,-12.7
+  `)
+  assert.deepEqual(Object.keys(patterns), ['DASH'])
+  assert.equal(patterns.DASH.lines.length, 1)
+  const [line] = scalePatLines(patterns.DASH.lines, 1, 0, 0)
+  assert.ok(Math.abs(line.origin[0] - 1) < 1e-6)
+  assert.ok(Math.abs(line.offset[1] - 2) < 1e-6)
+  assert.ok(Math.abs(line.dashes[0] - 1) < 1e-6)
+  assert.ok(Math.abs(line.dashes[1] + 0.5) < 1e-6)
+})
+
+test('dashed hatches enforce the default piece limit even on a single scanline', () => {
+  const pat = parsePatText('*DASH,Dashed\n0, 0,0.5, 0,1, 1,-1').DASH.lines
+  const clip = (width) => generateClippedHatchLines([[
+    { x: 0, y: 0 }, { x: width, y: 0 }, { x: width, y: 1 }, { x: 0, y: 1 },
+  ]], pat, 1, 0)
+
+  const atLimit = clip(2 * DEFAULT_MAX_HATCH_PIECES)
+  assert.equal(atLimit.ok, true)
+  assert.equal(atLimit.segments.length, DEFAULT_MAX_HATCH_PIECES)
+  assert.deepEqual(atLimit.segments[1], { x1: 2, y1: 0.5, x2: 3, y2: 0.5 })
+  assert.deepEqual(clip(2 * DEFAULT_MAX_HATCH_PIECES + 1), { ok: false, code: 'HATCH_TOO_DENSE' })
+})
 
 test('patParser compiles .pat definitions, rotates offset vectors by angle, scales ISO/imperial, and clips islands', () => {
   const custom = parsePatText(`
